@@ -11,6 +11,7 @@ Once it's set up (see **[SETUP.md](SETUP.md)**), people sign in with Google and 
 - **Staff and senior coaches:** Needs attention, monthly digest, future coaches, roster and coach changes.
 - **Messages:** templates, staff pushes with send-by dates, personalized email from the coach's own Gmail, tap-through texts.
 - **Spaces and announcements:** the Discord channels each person can see, and a read-only announcements feed on the home screen with a link to each post in Discord.
+- **Weekly reminders:** a Monday email to each coach listing leaders due for a check-in, sent from a Huddle Google account (see SETUP.md).
 
 ## Run it locally
 ```

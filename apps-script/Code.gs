@@ -11,6 +11,7 @@
  *   DISCORD_GUILD_ID   The Discord server's ID, used to build "View in Discord" links
  *   DISCORD_RELAY_URL  Address of the Huddle relay on Cloudflare (discord-relay/worker.js)
  *   DISCORD_RELAY_KEY  The relay's password (the same value as RELAY_KEY on the relay)
+ *   REMINDER_SENDER    The Huddle Google account's email. Weekly reminders (Reminders.gs) only send from it
  * The bot token lives on the relay, not here: Discord turns away requests from Apps Script.
  *
  * Deploy: Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone.

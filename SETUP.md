@@ -164,3 +164,21 @@ Huddle posts a welcome in Discord when someone new shows up in the sheet. The **
 1. Give each group channel (`#group-b`, etc.) a webhook and paste it into that group's Spaces row (Kind = Group) under Webhook URL. The senior coaches channel already has one.
 2. In Apps Script, paste the latest Code.gs and appsscript.json, then run **setupAutoPosts**. It marks everyone already in the sheet as posted and starts a check every 15 minutes. Run it again whenever you add a new event row.
 3. Optional: run **sendTestAutoPosts** to see one test post per event.
+
+## Weekly check-in reminders by email
+
+Every Monday around 8 AM, each coach who has a leader due for a check-in gets one short email listing who's due (and who's coming up soon), with a button to open Huddle. "Due" works like the "Coming up" cards on My leaders: an Active leader with no check-in logged, or none within their check-in rhythm (6 weeks unless People says otherwise). Coaches with nobody due get nothing.
+
+The email comes from a Google account just for Huddle, not your personal Gmail. The script refuses to send from any account except the one in `REMINDER_SENDER`. It's off until you do step 6.
+
+1. **Make the Huddle account.** Create a free Google account (for example "Huddle Coaching"). Coaches see this name and address, and their replies go there.
+2. **Share the data sheet** with the Huddle account as **Viewer**. It only reads.
+3. **Share the Apps Script project** ("Huddle back office") with the Huddle account as **Editor** (the share button at the top of the editor).
+4. **Add the code** (as you): add a script file named `Reminders` and paste in `apps-script/Reminders.gs`. Replace `appsscript.json` with the repo's copy (it adds permission to send email and to check which account is running). In Script Properties, add `REMINDER_SENDER` = the Huddle account's email.
+5. **Redeploy** (as you): Deploy → Manage deployments → pencil → **New version** → Deploy. Approve the new permissions when asked. The app itself doesn't change.
+6. **Turn it on as the Huddle account.** Sign in to <https://script.google.com> as the Huddle account (a separate browser profile makes this easy), open "Huddle back office", and run, in order:
+   - **previewReminders**: lists in the log every email that would go out. Sends nothing.
+   - **sendTestReminder**: sends one sample to the Huddle account only. Approve the permissions it asks for.
+   - **setupWeeklyReminders**: turns on the Monday email.
+
+To turn it off, run **stopWeeklyReminders** as the Huddle account. **previewReminders** is safe to run from any account at any time. Gmail lets a free account send to about 100 people a day, which covers one email per coach.
