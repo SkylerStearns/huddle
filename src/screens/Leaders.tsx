@@ -6,7 +6,7 @@ import {
   person, fullName, firstName, coachOf, currentAssignment, touchesFor, fmtDate, ministryName, today, isStaff, isSenior,
   daysSince, addDays,
 } from '../data/logic';
-import { Avatar, Icon, Seg, Sheet, Back, Empty, ContactRow, Levels, useNav, touchIcon } from '../ui';
+import { Avatar, Icon, Seg, Sheet, Back, Empty, ContactRow, Levels, useNav, touchIcon, useToggles, useLeaveWarning, SaveBar } from '../ui';
 import { MoveSheet } from './Roster';
 
 const TOUCH_TYPES: TouchType[] = ['In person', 'Call/Video', '1:1 text', '1:1 email'];
@@ -150,11 +150,16 @@ export function LeaderDetail({ id }: { id: string }) {
       x.status = 'Resolved';
       x.resolved = today();
     });
-  const toggleReplied = (tid: string) =>
-    update(d => {
-      const x = d.touchPoints.find(y => y.id === tid)!;
-      x.replied = !x.replied;
-    });
+  const replyEdits = useToggles();
+  const saveReplies = () => {
+    update(d => { for (const tid of replyEdits.keys) { const x = d.touchPoints.find(y => y.id === tid)!; x.replied = !x.replied; } });
+    replyEdits.clear();
+    nav.toast('Saved');
+  };
+  const savedRhythm = String(leader.rhythmWeeks ?? 6);
+  const [rhythm, setRhythm] = useState(savedRhythm);
+  const rhythmChanged = rhythm !== savedRhythm;
+  useLeaveWarning(rhythmChanged);
 
   return (
     <div className="page">
@@ -200,12 +205,18 @@ export function LeaderDetail({ id }: { id: string }) {
           {isMine && (
             <div className="field" style={{ minWidth: 150 }}>
               <label htmlFor="rhythm">Check-in rhythm</label>
-              <select id="rhythm" value={String(leader.rhythmWeeks ?? 6)} onChange={e => update(d => { d.people.find(p => p.id === id)!.rhythmWeeks = Number(e.target.value); })}>
+              <select id="rhythm" value={rhythm} onChange={e => setRhythm(e.target.value)}>
                 <option value="2">Every 2 weeks</option>
                 <option value="4">Monthly</option>
                 <option value="6">Every 6 weeks</option>
                 <option value="12">Once a season</option>
               </select>
+              {rhythmChanged && (
+                <div className="btn-row">
+                  <button className="btn primary" onClick={() => { update(d => { d.people.find(p => p.id === id)!.rhythmWeeks = Number(rhythm); }); nav.toast('Rhythm saved'); }}>Save</button>
+                  <button className="btn" onClick={() => setRhythm(savedRhythm)}>Cancel</button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -320,8 +331,8 @@ export function LeaderDetail({ id }: { id: string }) {
                     {t.notes && t.coach !== me.id && <span className="row-meta"><Icon name="lock" size={12} /> Notes are private to the coach</span>}
                     {t.coach === me.id && t.type !== 'In person' && t.type !== 'Call/Video' && (
                       <label className="row-meta" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <input type="checkbox" checked={t.replied} onChange={() => toggleReplied(t.id)} style={{ accentColor: 'var(--accent)' }} />
-                        They replied
+                        <input type="checkbox" checked={replyEdits.has(t.id) ? !t.replied : t.replied} onChange={() => replyEdits.flip(t.id)} style={{ accentColor: 'var(--accent)' }} />
+                        They replied{replyEdits.has(t.id) ? ' · not saved yet' : ''}
                       </label>
                     )}
                   </div>
@@ -329,6 +340,7 @@ export function LeaderDetail({ id }: { id: string }) {
               ))}
             </div>
           )}
+          <SaveBar count={replyEdits.count} onSave={saveReplies} onCancel={replyEdits.clear} />
         </div>
       </section>
 
