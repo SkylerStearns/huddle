@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp, uid } from '../data/store';
+import { LIVE } from '../config';
 import type { Candidate, Interview, Commit, Person } from '../data/types';
 import {
   person, fullName, firstName, ministryName, waiting, interviewFor, isStepDone, canReview, isStaff, today, fmtDate,
@@ -386,7 +387,7 @@ export function InterviewReadout({ iv }: { iv: Interview }) {
 const COMMITS: Commit[] = ['Affirmed', 'Has questions', 'Concern'];
 
 export function InterviewForm({ id }: { id: string }) {
-  const { db, userId, update } = useApp();
+  const { db, userId, update, unsaved } = useApp();
   const nav = useNav();
   const iv = db.interviews.find(x => x.id === id)!;
   const c = db.candidates.find(x => x.id === iv.candidate)!;
@@ -413,7 +414,7 @@ export function InterviewForm({ id }: { id: string }) {
     <div className="page">
       <Back label="Save and go back" />
       <div className="page-head">
-        <span className="eyebrow">Interview · saves as you type</span>
+        <span className="eyebrow" aria-live="polite">Interview · {LIVE ? (unsaved ? 'saving…' : 'saved') : 'saves as you type'}</span>
         <h1>{p.first} {p.last}</h1>
         <p className="sub">{ministryName(db, c.ministry)} · nominated by {fullName(db, c.nominatedBy)}</p>
       </div>

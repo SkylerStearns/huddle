@@ -7,6 +7,8 @@ import type { DB } from './types';
 const TOKEN_KEY = 'huddle-id-token';
 
 export class SignInNeeded extends Error {}
+// The request never got a proper answer (offline, timed out, Google hiccup). Safe to try again.
+export class Unreachable extends Error {}
 
 function tokenExpiry(token: string): number {
   try {
@@ -41,16 +43,24 @@ export function setToken(t: string | null) {
   }
 }
 
-export async function call<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
+export async function call<T>(action: string, body: Record<string, unknown> = {}, keepalive = false): Promise<T> {
   const token = getToken();
   if (!token) throw new SignInNeeded('Please sign in.');
   // text/plain keeps this a "simple" request, which Apps Script accepts from another site.
-  const res = await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, token, ...body }),
-  });
-  const data = await res.json();
+  const payload = JSON.stringify({ action, token, ...body });
+  let data: any;
+  try {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: payload,
+      // Lets a last save finish if the app is closed right after a change. Browsers cap these at 64 KB.
+      keepalive: keepalive && payload.length < 60_000,
+    });
+    data = await res.json();
+  } catch {
+    throw new Unreachable('Couldn’t reach Huddle. Check your connection.');
+  }
   if (!data.ok) {
     if (/sign in|sign-in expired/i.test(data.error)) {
       setToken(null);
