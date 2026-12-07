@@ -70,11 +70,11 @@ export function Seg<T extends string>({ value, options, onChange, wrap }: { valu
     </div>
   );
 }
-export function Back({ label = 'Back' }: { label?: string }) {
+export function Back({ label = 'Back', onBack }: { label?: string; onBack?: () => void }) {
   const nav = useNav();
   return (
     <div className="backbar">
-      <button className="backbtn" onClick={nav.back}><Icon name="left" size={18} />{label}</button>
+      <button className="backbtn" onClick={onBack ?? nav.back}><Icon name="left" size={18} />{label}</button>
     </div>
   );
 }

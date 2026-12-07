@@ -51,8 +51,8 @@ function diff(prev: DB, next: DB): Changes {
   return out;
 }
 
-// Changes are sent to the sheet once typing pauses, not on every keystroke.
-const SAVE_PAUSE_MS = 1200;
+// Changes made together (say, a form's Save) go to the sheet as one request.
+const SAVE_PAUSE_MS = 200;
 const RETRY_MS = 15_000;
 
 export type Status = 'signed-out' | 'loading' | 'ready' | 'error';
@@ -71,39 +71,43 @@ export function useStore() {
   // What the sheet is known to hold. Unsaved edits are whatever differs between this and db.
   const savedRef = useRef(db);
   const timer = useRef<number | undefined>(undefined);
-  const saving = useRef<Promise<void> | null>(null);
-  const [unsaved, setUnsaved] = useState(false);
+  const saving = useRef<Promise<boolean> | null>(null);
+  const [retrying, setRetrying] = useState(false); // a save couldn't get through and is waiting to try again
 
   // Send everything changed since the last good save. Only one save runs at a time, so the
-  // sheet always gets changes in order.
-  const flush = (closing = false): Promise<void> => {
+  // sheet always gets changes in order. Resolves true once everything so far is in the sheet.
+  const flush = (closing = false): Promise<boolean> => {
     window.clearTimeout(timer.current);
-    if (!LIVE) return Promise.resolve();
+    if (!LIVE) return Promise.resolve(true);
     if (saving.current) return saving.current.then(() => flush(closing));
     const sending = dbRef.current;
     const changes = diff(savedRef.current, sending);
-    if (!Object.keys(changes).length) { setUnsaved(false); return Promise.resolve(); }
+    if (!Object.keys(changes).length) return Promise.resolve(true);
     const run = call('save', { changes }, closing)
       .then(() => {
         savedRef.current = sending;
-        if (dbRef.current === sending) setUnsaved(false);
+        setRetrying(false);
+        return true;
       })
       .catch(e => {
         if (e instanceof SignInNeeded) {
           // Keep the edits: they're sent once the person signs back in.
           setSyncNote('Please sign in again.');
           setStatus('signed-out');
+          return false;
         } else if (e instanceof Unreachable) {
           // Keep the edits on screen and try again shortly.
           setSyncNote('Not saved yet. Huddle will keep trying.');
+          setRetrying(true);
           window.clearTimeout(timer.current);
           timer.current = window.setTimeout(() => flush(), RETRY_MS);
+          return false;
         } else {
           // The back office refused the change, so put the screen back to what the sheet says.
           setSyncNote(`Not saved: ${(e as Error).message}`);
           savedRef.current = dbRef.current; // drop the refused edits so they aren't sent again
-          setUnsaved(false);
           load().then(r => { savedRef.current = r.db; setDb(r.db); }).catch(() => { /* next refresh will catch up */ });
+          return false;
         }
       })
       .finally(() => { saving.current = null; });
@@ -154,7 +158,6 @@ export function useStore() {
     fn(next);
     setDb(next);
     if (!LIVE) { write(DB_KEY, next); return; }
-    setUnsaved(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => flush(), SAVE_PAUSE_MS);
   };
@@ -174,11 +177,10 @@ export function useStore() {
     clearSignIn();
     setDb(emptyDB());
     savedRef.current = dbRef.current;
-    setUnsaved(false);
     setUserIdState('');
     setStatus('signed-out');
   };
-  return { db, update, flush, unsaved, userId, setUserId, reset, status, error, refresh, signOut, guildId, syncNote, clearSyncNote: () => setSyncNote('') };
+  return { db, update, flush, retrying, userId, setUserId, reset, status, error, refresh, signOut, guildId, syncNote, clearSyncNote: () => setSyncNote('') };
 }
 
 export type Store = ReturnType<typeof useStore>;

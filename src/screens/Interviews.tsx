@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp, uid } from '../data/store';
-import { LIVE } from '../config';
-import type { Candidate, Interview, Commit, Person } from '../data/types';
+import type { Candidate, Interview, Commit, Person, DB } from '../data/types';
 import {
   person, fullName, firstName, ministryName, waiting, interviewFor, isStepDone, canReview, isStaff, today, fmtDate,
   flaggedChecks, leadersOf, coachesInScope, activeSeason, relative, daysSince, STALL_DAYS,
@@ -386,16 +385,63 @@ export function InterviewReadout({ iv }: { iv: Interview }) {
 
 const COMMITS: Commit[] = ['Affirmed', 'Has questions', 'Concern'];
 
+// An interview in progress is kept on this device until the interviewer saves it, so closing
+// the app or losing signal doesn't lose their notes.
+const draftKey = (id: string) => `huddle-interview-draft-${id}`;
+function readDraft(id: string): Interview | null {
+  try { const raw = localStorage.getItem(draftKey(id)); return raw ? JSON.parse(raw) as Interview : null; } catch { return null; }
+}
+// Same content, whatever order the fields came back from the sheet in.
+const canon = (v: unknown): string => JSON.stringify(v, (_, x) => x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().filter(k => x[k] !== undefined).map(k => [k, x[k]])) : x);
+const same = (a: unknown, b: unknown) => canon(a) === canon(b);
+function keepDraft(id: string, iv: Interview | null) {
+  try { if (iv) localStorage.setItem(draftKey(id), JSON.stringify(iv)); else localStorage.removeItem(draftKey(id)); } catch { /* not kept */ }
+}
+
 export function InterviewForm({ id }: { id: string }) {
-  const { db, userId, update, unsaved } = useApp();
+  const { db, userId, update, flush, retrying } = useApp();
   const nav = useNav();
-  const iv = db.interviews.find(x => x.id === id)!;
-  const c = db.candidates.find(x => x.id === iv.candidate)!;
+  const saved = db.interviews.find(x => x.id === id)!;
+  const c = db.candidates.find(x => x.id === saved.candidate)!;
   const p = person(db, c.person)!;
   const season = db.seasons.find(s => s.id === c.season);
   const [confirming, setConfirming] = useState(false);
-  const locked = iv.submitted || iv.interviewer !== userId;
-  const set = (fn: (x: Interview) => void) => update(d => fn(d.interviews.find(y => y.id === id)!));
+  const locked = saved.submitted || saved.interviewer !== userId;
+
+  // Edits go into a draft and only reach the sheet when the interviewer taps Save or Submit.
+  const [restored] = useState(() => { const d = readDraft(id); return !!d && !same(d, saved); });
+  const [draft, setDraft] = useState<Interview>(() => (restored && readDraft(id)) || saved);
+  const iv = locked ? saved : draft;
+  const dirty = !locked && !same(draft, saved);
+  const [saving, setSaving] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  // The copy on this device is only cleared once the sheet has the notes (or they're discarded).
+  useEffect(() => { if (dirty) keepDraft(id, draft); }, [draft, saved]);
+  useEffect(() => { if (!dirty && !saving && !retrying && readDraft(id) && same(readDraft(id), saved)) keepDraft(id, null); }, [dirty, saving, retrying, saved]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  const set = (fn: (x: Interview) => void) => setDraft(d => { const x: Interview = JSON.parse(JSON.stringify(d)); fn(x); return x; });
+  const putDraft = (d: DB, extra?: (x: Interview) => void) => {
+    const i = d.interviews.findIndex(y => y.id === id);
+    const x: Interview = JSON.parse(JSON.stringify(draft));
+    extra?.(x);
+    d.interviews[i] = x;
+  };
+  const save = async () => {
+    setSaving(true);
+    update(d => putDraft(d));
+    keepDraft(id, draft);
+    const ok = await flush();
+    setSaving(false);
+    if (ok) keepDraft(id, null);
+    if (ok) nav.toast('Interview saved');
+    return ok;
+  };
   const shared = db.steps.filter(s => s.group === 'shared' && s.id !== 'STEP-10').sort((a, b) => a.order - b.order);
   const answered = db.points.filter(pt => iv.checks[pt.id]?.response).length;
   const ready = !!iv.recommendation && answered === db.points.length;
@@ -412,9 +458,31 @@ export function InterviewForm({ id }: { id: string }) {
 
   return (
     <div className="page">
-      <Back label="Save and go back" />
+      <Back onBack={() => (dirty ? setLeaving(true) : nav.back())} />
+      {leaving && dirty && (
+        <div className="callout warn">
+          <div className="callout-body">
+            <strong>Save your changes?</strong>
+            <span>You have notes that aren’t saved yet.</span>
+            <div className="btn-row">
+              <button className="btn primary" disabled={saving} onClick={async () => { if (await save()) nav.back(); }}>Save and go back</button>
+              <button className="btn" onClick={() => { keepDraft(id, null); nav.back(); }}>Discard changes</button>
+              <button className="btn" onClick={() => setLeaving(false)}>Keep editing</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {restored && dirty && (
+        <div className="callout accent">
+          <div className="callout-body">
+            <strong>Picked up where you left off</strong>
+            <span>These notes weren’t saved last time. Tap Save to keep them.</span>
+            <div><button className="btn" onClick={() => { keepDraft(id, null); setDraft(saved); }}>Discard them</button></div>
+          </div>
+        </div>
+      )}
       <div className="page-head">
-        <span className="eyebrow" aria-live="polite">Interview · {LIVE ? (unsaved ? 'saving…' : 'saved') : 'saves as you type'}</span>
+        <span className="eyebrow" aria-live="polite">Interview · {dirty ? 'unsaved changes' : retrying ? 'not saved yet, retrying' : 'saved'}</span>
         <h1>{p.first} {p.last}</h1>
         <p className="sub">{ministryName(db, c.ministry)} · nominated by {fullName(db, c.nominatedBy)}</p>
       </div>
@@ -482,6 +550,7 @@ export function InterviewForm({ id }: { id: string }) {
         {iv.potentialCoach && <div className="field"><label htmlFor="iv-pc">Why?</label><input id="iv-pc" type="text" value={iv.potentialNote} onChange={e => set(x => { x.potentialNote = e.target.value; })} /></div>}
       </section>
 
+      <button className="btn big block" disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button>
       {!confirming ? (
         <button className="btn primary big block" disabled={!ready} onClick={() => setConfirming(true)}>Submit interview</button>
       ) : (
@@ -492,11 +561,11 @@ export function InterviewForm({ id }: { id: string }) {
             <div className="btn-row">
               <button className="btn primary" onClick={() => {
                 update(d => {
-                  const x = d.interviews.find(y => y.id === id)!;
-                  x.submitted = true; x.submittedDate = today();
+                  putDraft(d, x => { x.submitted = true; x.submittedDate = today(); });
                   d.candidates.find(y => y.id === c.id)!.status = 'Submitted';
                   if (!d.candidateSteps.some(s => s.candidate === c.id && s.step === 'STEP-05')) d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: 'STEP-05', date: today(), by: userId });
                 });
+                keepDraft(id, null);
                 nav.toast('Submitted to staff');
                 nav.back();
               }}>Submit</button>
