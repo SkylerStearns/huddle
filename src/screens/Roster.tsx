@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp, uid } from '../data/store';
 import type { DB, Person } from '../data/types';
 import { person, fullName, firstName, coachOf, leadersOf, coachesInScope, today, isStaff, fmtDate } from '../data/logic';
-import { Avatar, Icon, Sheet, Empty, useNav } from '../ui';
+import { Avatar, Icon, Sheet, Empty, useNav, useToggles, SaveBar } from '../ui';
 import { LeaderRow } from './Leaders';
 
 /** Moves a leader to a new coach: ends the current assignment, starts a new one, keeps history. */
@@ -90,6 +90,7 @@ export function RosterHome() {
   const requests = db.moveRequests.filter(r => r.status === 'Pending');
   const temporary = db.assignments.filter(a => !a.end && a.temporary);
   const external = db.assignments.filter(a => !a.end && !a.externalUpdated);
+  const externalEdits = useToggles();
   const coaches = coachesInScope(db, me);
 
   const stepDown = (coach: Person) => {
@@ -147,7 +148,7 @@ export function RosterHome() {
             const l = person(db, a.leader)!;
             return (
               <label key={a.id} className="checkline">
-                <input type="checkbox" checked={false} onChange={() => update(d => { const x = d.assignments.find(y => y.id === a.id)!; x.externalUpdated = true; x.externalBy = me.id; x.externalDate = today(); })} />
+                <input type="checkbox" checked={externalEdits.has(a.id)} onChange={() => externalEdits.flip(a.id)} />
                 <span className="row-main">
                   <span className="row-title">Update {l.first} in the church’s system</span>
                   <span className="row-meta">Now with {fullName(db, a.coach)} since {fmtDate(a.start)}. Tick once it’s updated.</span>
@@ -156,6 +157,11 @@ export function RosterHome() {
             );
           })}
         </div>
+        <SaveBar count={externalEdits.count} onCancel={externalEdits.clear} onSave={() => {
+          update(d => { for (const aid of externalEdits.keys) { const x = d.assignments.find(y => y.id === aid)!; x.externalUpdated = true; x.externalBy = me.id; x.externalDate = today(); } });
+          externalEdits.clear();
+          nav.toast('Saved');
+        }} />
       </section>
 
       {db.ministries.map(m => (

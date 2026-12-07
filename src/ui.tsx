@@ -70,11 +70,11 @@ export function Seg<T extends string>({ value, options, onChange, wrap }: { valu
     </div>
   );
 }
-export function Back({ label = 'Back' }: { label?: string }) {
+export function Back({ label = 'Back', onBack }: { label?: string; onBack?: () => void }) {
   const nav = useNav();
   return (
     <div className="backbar">
-      <button className="backbtn" onClick={nav.back}><Icon name="left" size={18} />{label}</button>
+      <button className="backbtn" onClick={onBack ?? nav.back}><Icon name="left" size={18} />{label}</button>
     </div>
   );
 }
@@ -124,3 +124,38 @@ export function useToggle(initial = false): [boolean, () => void, (v: boolean) =
 }
 
 export const peopleById = (db: DB) => Object.fromEntries(db.people.map(p => [p.id, p]));
+
+// ---------- changes that wait for Save ----------
+// Checkboxes and dropdowns don't save on their own. Ticking one marks it here, and nothing
+// reaches the sheet until the person taps Save.
+export function useToggles() {
+  const [on, setOn] = useState<Set<string>>(() => new Set());
+  return {
+    has: (k: string) => on.has(k),
+    flip: (k: string) => setOn(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }),
+    keys: [...on],
+    count: on.size,
+    clear: () => setOn(new Set()),
+  };
+}
+
+// Warns before the page closes while there are unsaved changes.
+export function useLeaveWarning(dirty: boolean) {
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+}
+
+export function SaveBar({ count, onSave, onCancel }: { count: number; onSave: () => void; onCancel: () => void }) {
+  useLeaveWarning(count > 0);
+  if (!count) return null;
+  return (
+    <div className="btn-row" style={{ marginTop: 10 }}>
+      <button className="btn primary" onClick={onSave}>Save {count === 1 ? 'change' : `${count} changes`}</button>
+      <button className="btn" onClick={onCancel}>Cancel</button>
+    </div>
+  );
+}

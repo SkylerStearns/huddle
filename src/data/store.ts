@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { DB } from './types';
 import { sampleDB } from './sample';
 import { LIVE } from '../config';
-import { call, getToken, load, SignInNeeded, signOut as clearSignIn } from './api';
+import { call, getToken, load, SignInNeeded, Unreachable, signOut as clearSignIn } from './api';
 
 // Two modes:
 // - Demo: sample people, everything lives in this browser.
@@ -51,6 +51,10 @@ function diff(prev: DB, next: DB): Changes {
   return out;
 }
 
+// Changes made together (say, a form's Save) go to the sheet as one request.
+const SAVE_PAUSE_MS = 200;
+const RETRY_MS = 15_000;
+
 export type Status = 'signed-out' | 'loading' | 'ready' | 'error';
 export type Mutate = (draft: DB) => void;
 
@@ -64,11 +68,65 @@ export function useStore() {
   const [guildId, setGuildId] = useState('');
   const [syncNote, setSyncNote] = useState<string>('');
 
+  // What the sheet is known to hold. Unsaved edits are whatever differs between this and db.
+  const savedRef = useRef(db);
+  const timer = useRef<number | undefined>(undefined);
+  const saving = useRef<Promise<boolean> | null>(null);
+  const [retrying, setRetrying] = useState(false); // a save couldn't get through and is waiting to try again
+
+  // Send everything changed since the last good save. Only one save runs at a time, so the
+  // sheet always gets changes in order. Resolves true once everything so far is in the sheet.
+  const flush = (closing = false): Promise<boolean> => {
+    window.clearTimeout(timer.current);
+    if (!LIVE) return Promise.resolve(true);
+    if (saving.current) return saving.current.then(() => flush(closing));
+    const sending = dbRef.current;
+    const changes = diff(savedRef.current, sending);
+    if (!Object.keys(changes).length) return Promise.resolve(true);
+    const run = call('save', { changes }, closing)
+      .then(() => {
+        savedRef.current = sending;
+        setRetrying(false);
+        return true;
+      })
+      .catch(e => {
+        if (e instanceof SignInNeeded) {
+          // Keep the edits: they're sent once the person signs back in.
+          setSyncNote('Please sign in again.');
+          setStatus('signed-out');
+          return false;
+        } else if (e instanceof Unreachable) {
+          // Keep the edits on screen and try again shortly.
+          setSyncNote('Not saved yet. Huddle will keep trying.');
+          setRetrying(true);
+          window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => flush(), RETRY_MS);
+          return false;
+        } else {
+          // The back office refused the change, so put the screen back to what the sheet says.
+          setSyncNote(`Not saved: ${(e as Error).message}`);
+          savedRef.current = dbRef.current; // drop the refused edits so they aren't sent again
+          load().then(r => { savedRef.current = r.db; setDb(r.db); }).catch(() => { /* next refresh will catch up */ });
+          return false;
+        }
+      })
+      .finally(() => { saving.current = null; });
+    saving.current = run;
+    return run;
+  };
+
   const refresh = async () => {
     if (!LIVE) return;
     setStatus('loading');
     try {
+      await flush(); // send unsaved edits first so loading doesn't wipe them
+      if (Object.keys(diff(savedRef.current, dbRef.current)).length) {
+        // Still couldn't save them: keep what's on screen rather than lose it.
+        if (getToken()) { setStatus('ready'); return; }
+        throw new SignInNeeded('Please sign in.');
+      }
       const r = await load();
+      savedRef.current = r.db;
       setDb(r.db);
       setUserIdState(r.me);
       setGuildId(r.guildId);
@@ -80,20 +138,28 @@ export function useStore() {
   };
   useEffect(() => { if (LIVE && getToken()) refresh(); }, []);
 
+  // Don't let a pending save get lost when the app is put away or closed.
+  useEffect(() => {
+    if (!LIVE) return;
+    const away = () => { if (document.visibilityState === 'hidden') flush(true); };
+    const leaving = (e: BeforeUnloadEvent) => {
+      if (!Object.keys(diff(savedRef.current, dbRef.current)).length) return;
+      flush(true);
+      e.preventDefault();
+    };
+    document.addEventListener('visibilitychange', away);
+    window.addEventListener('beforeunload', leaving);
+    return () => { document.removeEventListener('visibilitychange', away); window.removeEventListener('beforeunload', leaving); };
+  }, []);
+
   const update = (fn: Mutate) => {
     const prev = dbRef.current;
     const next: DB = JSON.parse(JSON.stringify(prev));
     fn(next);
     setDb(next);
     if (!LIVE) { write(DB_KEY, next); return; }
-    const changes = diff(prev, next);
-    if (!Object.keys(changes).length) return;
-    call('save', { changes }).catch(e => {
-      // Put the screen back to what the sheet really says.
-      setSyncNote(e instanceof SignInNeeded ? 'Please sign in again.' : `Not saved: ${(e as Error).message}`);
-      if (e instanceof SignInNeeded) setStatus('signed-out');
-      else refresh();
-    });
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => flush(), SAVE_PAUSE_MS);
   };
   const setUserId = (id: string) => {
     if (LIVE) return;
@@ -107,12 +173,14 @@ export function useStore() {
     setDb(fresh);
   };
   const signOut = () => {
+    window.clearTimeout(timer.current);
     clearSignIn();
     setDb(emptyDB());
+    savedRef.current = dbRef.current;
     setUserIdState('');
     setStatus('signed-out');
   };
-  return { db, update, userId, setUserId, reset, status, error, refresh, signOut, guildId, syncNote, clearSyncNote: () => setSyncNote('') };
+  return { db, update, flush, retrying, userId, setUserId, reset, status, error, refresh, signOut, guildId, syncNote, clearSyncNote: () => setSyncNote('') };
 }
 
 export type Store = ReturnType<typeof useStore>;

@@ -1,11 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp, uid } from '../data/store';
-import type { Candidate, Interview, Commit, Person } from '../data/types';
+import type { Candidate, Interview, Commit, Person, DB } from '../data/types';
 import {
   person, fullName, firstName, ministryName, waiting, interviewFor, isStepDone, canReview, isStaff, today, fmtDate,
   flaggedChecks, leadersOf, coachesInScope, activeSeason, relative, daysSince, STALL_DAYS,
 } from '../data/logic';
-import { Avatar, Icon, Seg, Sheet, Back, Empty, ContactRow, useNav } from '../ui';
+import { Avatar, Icon, Seg, Sheet, Back, Empty, ContactRow, useNav, useToggles, useLeaveWarning, SaveBar } from '../ui';
+
+// Tick or untick each of these steps for a candidate, in one change.
+function flipSteps(d: DB, candidate: string, steps: string[], by: string) {
+  for (const step of steps) {
+    const i = d.candidateSteps.findIndex(x => x.candidate === candidate && x.step === step);
+    if (i >= 0) d.candidateSteps.splice(i, 1);
+    else d.candidateSteps.push({ id: uid('CS'), candidate, step, date: today(), by });
+  }
+}
 
 function CandidateRow({ c, showInterviewer }: { c: Candidate; showInterviewer?: boolean }) {
   const { db } = useApp();
@@ -114,14 +123,16 @@ export function CandidateDetail({ id }: { id: string }) {
   const editableSteps = isInterviewer || staff;
   const interviewerSteps = db.steps.filter(s => s.checkedBy === 'Interviewer').sort((a, b) => a.order - b.order);
 
-  const toggleStep = (stepId: string) =>
+  const stepEdits = useToggles();
+  const saveSteps = () => {
     update(d => {
-      const i = d.candidateSteps.findIndex(s => s.candidate === c.id && s.step === stepId);
-      if (i >= 0) d.candidateSteps.splice(i, 1);
-      else d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: stepId, date: today(), by: me.id });
+      flipSteps(d, c.id, stepEdits.keys, me.id);
       const cand = d.candidates.find(x => x.id === c.id)!;
       if (cand.status === 'Not started') cand.status = 'In progress';
     });
+    stepEdits.clear();
+    nav.toast('Checklist saved');
+  };
 
   const startInterview = () => {
     const newId = uid('I');
@@ -177,20 +188,22 @@ export function CandidateDetail({ id }: { id: string }) {
           <div className="section-head"><h2>Interview checklist</h2></div>
           <div className="list">
             {interviewerSteps.map(s => {
-              const done = isStepDone(db, c.id, s.id);
+              const saved = isStepDone(db, c.id, s.id);
+              const done = stepEdits.has(s.id) ? !saved : saved;
               return (
                 <label key={s.id} className={`checkline ${done ? 'done' : ''}`}>
-                  <input type="checkbox" checked={!!done} disabled={!editableSteps || iv?.submitted && s.group === 'setup'} onChange={() => toggleStep(s.id)} />
+                  <input type="checkbox" checked={!!done} disabled={!editableSteps || iv?.submitted && s.group === 'setup'} onChange={() => stepEdits.flip(s.id)} />
                   <span className="row-main">
                     <span className="row-title">{s.name}</span>
                     <span className="row-meta">
-                      {done ? `${fmtDate(done.date)} · ${done.by === me.id ? 'you' : firstName(db, done.by)}` : s.turnAfter === 'Candidate' ? 'Then it’s their turn to reply' : s.id === 'STEP-10' ? 'Optional · after training' : s.group === 'shared' ? 'Share during or after the interview' : ''}
+                      {stepEdits.has(s.id) ? 'Not saved yet' : saved ? `${fmtDate(saved.date)} · ${saved.by === me.id ? 'you' : firstName(db, saved.by)}` : s.turnAfter === 'Candidate' ? 'Then it’s their turn to reply' : s.id === 'STEP-10' ? 'Optional · after training' : s.group === 'shared' ? 'Share during or after the interview' : ''}
                     </span>
                   </span>
                 </label>
               );
             })}
           </div>
+          <SaveBar count={stepEdits.count} onSave={saveSteps} onCancel={stepEdits.clear} />
         </section>
       )}
 
@@ -238,6 +251,7 @@ function ReviewPanel({ c, iv }: { c: Candidate; iv: Interview }) {
   const staff = isStaff(me);
   const [decision, setDecision] = useState<Candidate['decision']>(c.decision);
   const [note, setNote] = useState(c.decisionNote ?? '');
+  const rockEdit = useToggles();
   const p = person(db, c.person)!;
   const decided = c.status === 'Decided' || c.status === 'Completed';
 
@@ -253,19 +267,24 @@ function ReviewPanel({ c, iv }: { c: Candidate; iv: Interview }) {
         <div className="section-head"><h2>Staff review</h2></div>
         <div className="list">
           <label className="checkline">
-            <input type="checkbox" checked={iv.rockDone} onChange={() => update(d => {
-              const x = d.interviews.find(y => y.id === iv.id)!;
-              x.rockDone = !x.rockDone; x.rockBy = x.rockDone ? me.id : undefined; x.rockDate = x.rockDone ? today() : undefined;
-              const has = d.candidateSteps.findIndex(s => s.candidate === c.id && s.step === 'STEP-11');
-              if (x.rockDone && has < 0) d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: 'STEP-11', date: today(), by: me.id });
-              if (!x.rockDone && has >= 0) d.candidateSteps.splice(has, 1);
-            })} />
+            <input type="checkbox" checked={rockEdit.has('rock') ? !iv.rockDone : iv.rockDone} onChange={() => rockEdit.flip('rock')} />
             <span className="row-main">
               <span className="row-title">Entered in Rock</span>
-              <span className="row-meta">{iv.rockDone ? `${fmtDate(iv.rockDate)} · ${iv.rockBy === me.id ? 'you' : firstName(db, iv.rockBy)}` : 'Tick once the notes are in Rock'}</span>
+              <span className="row-meta">{rockEdit.has('rock') ? 'Not saved yet' : iv.rockDone ? `${fmtDate(iv.rockDate)} · ${iv.rockBy === me.id ? 'you' : firstName(db, iv.rockBy)}` : 'Tick once the notes are in Rock'}</span>
             </span>
           </label>
         </div>
+        <SaveBar count={rockEdit.count} onCancel={rockEdit.clear} onSave={() => {
+          update(d => {
+            const x = d.interviews.find(y => y.id === iv.id)!;
+            x.rockDone = !x.rockDone; x.rockBy = x.rockDone ? me.id : undefined; x.rockDate = x.rockDone ? today() : undefined;
+            const has = d.candidateSteps.findIndex(s => s.candidate === c.id && s.step === 'STEP-11');
+            if (x.rockDone && has < 0) d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: 'STEP-11', date: today(), by: me.id });
+            if (!x.rockDone && has >= 0) d.candidateSteps.splice(has, 1);
+          });
+          rockEdit.clear();
+          nav.toast('Saved');
+        }} />
         {staff && !decided && (
           <div className="card">
             <span className="label">Decision</span>
@@ -300,23 +319,27 @@ function CompletePanel({ c, candidate }: { c: Candidate; candidate: Person }) {
   const [external, setExternal] = useState(false);
   const coaches = coachesInScope(db, me).filter(x => x.ministry === c.ministry);
   const interviewer = person(db, c.interviewer);
+  const stepEdits = useToggles();
   return (
     <section className="section">
       <div className="section-head"><h2>Finish onboarding</h2></div>
       <div className="list">
         {staffSteps.map(s => {
-          const done = isStepDone(db, c.id, s.id);
+          const saved = isStepDone(db, c.id, s.id);
+          const done = stepEdits.has(s.id) ? !saved : saved;
           return (
             <label key={s.id} className={`checkline ${done ? 'done' : ''}`}>
-              <input type="checkbox" checked={!!done} onChange={() => update(d => {
-                const i = d.candidateSteps.findIndex(x => x.candidate === c.id && x.step === s.id);
-                if (i >= 0) d.candidateSteps.splice(i, 1); else d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: s.id, date: today(), by: me.id });
-              })} />
-              <span className="row-main"><span className="row-title">{s.name}</span>{done && <span className="row-meta">{fmtDate(done.date)}</span>}</span>
+              <input type="checkbox" checked={!!done} onChange={() => stepEdits.flip(s.id)} />
+              <span className="row-main"><span className="row-title">{s.name}</span>{stepEdits.has(s.id) ? <span className="row-meta">Not saved yet</span> : saved && <span className="row-meta">{fmtDate(saved.date)}</span>}</span>
             </label>
           );
         })}
       </div>
+      <SaveBar count={stepEdits.count} onCancel={stepEdits.clear} onSave={() => {
+        update(d => flipSteps(d, c.id, stepEdits.keys, me.id));
+        stepEdits.clear();
+        nav.toast('Checklist saved');
+      }} />
       <div className="card">
         <span className="label">Assign a coach</span>
         <div className="chips">
@@ -385,16 +408,61 @@ export function InterviewReadout({ iv }: { iv: Interview }) {
 
 const COMMITS: Commit[] = ['Affirmed', 'Has questions', 'Concern'];
 
+// An interview in progress is kept on this device until the interviewer saves it, so closing
+// the app or losing signal doesn't lose their notes.
+const draftKey = (id: string) => `huddle-interview-draft-${id}`;
+function readDraft(id: string): Interview | null {
+  try { const raw = localStorage.getItem(draftKey(id)); return raw ? JSON.parse(raw) as Interview : null; } catch { return null; }
+}
+// Same content, whatever order the fields came back from the sheet in.
+const canon = (v: unknown): string => JSON.stringify(v, (_, x) => x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().filter(k => x[k] !== undefined).map(k => [k, x[k]])) : x);
+const same = (a: unknown, b: unknown) => canon(a) === canon(b);
+function keepDraft(id: string, iv: Interview | null) {
+  try { if (iv) localStorage.setItem(draftKey(id), JSON.stringify(iv)); else localStorage.removeItem(draftKey(id)); } catch { /* not kept */ }
+}
+
 export function InterviewForm({ id }: { id: string }) {
-  const { db, userId, update } = useApp();
+  const { db, userId, update, flush, retrying } = useApp();
   const nav = useNav();
-  const iv = db.interviews.find(x => x.id === id)!;
-  const c = db.candidates.find(x => x.id === iv.candidate)!;
+  const saved = db.interviews.find(x => x.id === id)!;
+  const c = db.candidates.find(x => x.id === saved.candidate)!;
   const p = person(db, c.person)!;
   const season = db.seasons.find(s => s.id === c.season);
   const [confirming, setConfirming] = useState(false);
-  const locked = iv.submitted || iv.interviewer !== userId;
-  const set = (fn: (x: Interview) => void) => update(d => fn(d.interviews.find(y => y.id === id)!));
+  const locked = saved.submitted || saved.interviewer !== userId;
+
+  // Edits go into a draft and only reach the sheet when the interviewer taps Save or Submit.
+  const [restored] = useState(() => { const d = readDraft(id); return !!d && !same(d, saved); });
+  const [draft, setDraft] = useState<Interview>(() => (restored && readDraft(id)) || saved);
+  const iv = locked ? saved : draft;
+  const stepEdits = useToggles(); // "What happens next" ticks, saved with the notes
+  const dirty = !locked && (!same(draft, saved) || stepEdits.count > 0);
+  const [saving, setSaving] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  // The copy on this device is only cleared once the sheet has the notes (or they're discarded).
+  useEffect(() => { if (!same(draft, saved)) keepDraft(id, draft); }, [draft, saved]);
+  useEffect(() => { if (same(draft, saved) && !saving && !retrying && readDraft(id) && same(readDraft(id), saved)) keepDraft(id, null); }, [draft, saving, retrying, saved]);
+  useLeaveWarning(dirty);
+  const set = (fn: (x: Interview) => void) => setDraft(d => { const x: Interview = JSON.parse(JSON.stringify(d)); fn(x); return x; });
+  const putDraft = (d: DB, extra?: (x: Interview) => void) => {
+    const i = d.interviews.findIndex(y => y.id === id);
+    const x: Interview = JSON.parse(JSON.stringify(draft));
+    extra?.(x);
+    d.interviews[i] = x;
+    flipSteps(d, c.id, stepEdits.keys, userId);
+  };
+  const save = async () => {
+    setSaving(true);
+    update(d => putDraft(d));
+    keepDraft(id, draft);
+    stepEdits.clear();
+    const ok = await flush();
+    setSaving(false);
+    if (ok) keepDraft(id, null);
+    if (ok) nav.toast('Interview saved');
+    return ok;
+  };
   const shared = db.steps.filter(s => s.group === 'shared' && s.id !== 'STEP-10').sort((a, b) => a.order - b.order);
   const answered = db.points.filter(pt => iv.checks[pt.id]?.response).length;
   const ready = !!iv.recommendation && answered === db.points.length;
@@ -411,9 +479,31 @@ export function InterviewForm({ id }: { id: string }) {
 
   return (
     <div className="page">
-      <Back label="Save and go back" />
+      <Back onBack={() => (dirty ? setLeaving(true) : nav.back())} />
+      {leaving && dirty && (
+        <div className="callout warn">
+          <div className="callout-body">
+            <strong>Save your changes?</strong>
+            <span>You have notes that aren’t saved yet.</span>
+            <div className="btn-row">
+              <button className="btn primary" disabled={saving} onClick={async () => { if (await save()) nav.back(); }}>Save and go back</button>
+              <button className="btn" onClick={() => { keepDraft(id, null); nav.back(); }}>Discard changes</button>
+              <button className="btn" onClick={() => setLeaving(false)}>Keep editing</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {restored && dirty && (
+        <div className="callout accent">
+          <div className="callout-body">
+            <strong>Picked up where you left off</strong>
+            <span>These notes weren’t saved last time. Tap Save to keep them.</span>
+            <div><button className="btn" onClick={() => { keepDraft(id, null); setDraft(saved); }}>Discard them</button></div>
+          </div>
+        </div>
+      )}
       <div className="page-head">
-        <span className="eyebrow">Interview · saves as you type</span>
+        <span className="eyebrow" aria-live="polite">Interview · {dirty ? 'unsaved changes' : retrying ? 'not saved yet, retrying' : 'saved'}</span>
         <h1>{p.first} {p.last}</h1>
         <p className="sub">{ministryName(db, c.ministry)} · nominated by {fullName(db, c.nominatedBy)}</p>
       </div>
@@ -454,13 +544,10 @@ export function InterviewForm({ id }: { id: string }) {
         <p className="row-meta">Tell them about each of these before you hang up.{season ? ` Training: ${season.training}.` : ''}</p>
         <div className="list">
           {shared.map(s => {
-            const done = isStepDone(db, c.id, s.id);
+            const done = stepEdits.has(s.id) ? !isStepDone(db, c.id, s.id) : isStepDone(db, c.id, s.id);
             return (
               <label key={s.id} className={`checkline ${done ? 'done' : ''}`}>
-                <input type="checkbox" checked={!!done} onChange={() => update(d => {
-                  const i = d.candidateSteps.findIndex(x => x.candidate === c.id && x.step === s.id);
-                  if (i >= 0) d.candidateSteps.splice(i, 1); else d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: s.id, date: today(), by: userId });
-                })} />
+                <input type="checkbox" checked={!!done} onChange={() => stepEdits.flip(s.id)} />
                 <span className="row-main"><span className="row-title">{s.name}</span></span>
               </label>
             );
@@ -481,6 +568,7 @@ export function InterviewForm({ id }: { id: string }) {
         {iv.potentialCoach && <div className="field"><label htmlFor="iv-pc">Why?</label><input id="iv-pc" type="text" value={iv.potentialNote} onChange={e => set(x => { x.potentialNote = e.target.value; })} /></div>}
       </section>
 
+      <button className="btn big block" disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button>
       {!confirming ? (
         <button className="btn primary big block" disabled={!ready} onClick={() => setConfirming(true)}>Submit interview</button>
       ) : (
@@ -491,11 +579,11 @@ export function InterviewForm({ id }: { id: string }) {
             <div className="btn-row">
               <button className="btn primary" onClick={() => {
                 update(d => {
-                  const x = d.interviews.find(y => y.id === id)!;
-                  x.submitted = true; x.submittedDate = today();
+                  putDraft(d, x => { x.submitted = true; x.submittedDate = today(); });
                   d.candidates.find(y => y.id === c.id)!.status = 'Submitted';
                   if (!d.candidateSteps.some(s => s.candidate === c.id && s.step === 'STEP-05')) d.candidateSteps.push({ id: uid('CS'), candidate: c.id, step: 'STEP-05', date: today(), by: userId });
                 });
+                keepDraft(id, null);
                 nav.toast('Submitted to staff');
                 nav.back();
               }}>Submit</button>
